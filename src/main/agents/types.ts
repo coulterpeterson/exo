@@ -1,5 +1,5 @@
 import { type z } from "zod";
-import type { McpServerConfig, CliToolConfig, LlmProvider } from "../../shared/types";
+import type { McpServerConfig, CliToolConfig, LlmProvider, ModelTier } from "../../shared/types";
 
 // Re-export renderer-safe types from the shared module to maintain a single
 // source of truth across the IPC boundary.
@@ -177,6 +177,10 @@ export interface AgentFrameworkConfig {
    *  local proxy would fail every agent run. Ollama takes precedence: it sets its
    *  own base URL and auth token. */
   anthropicBaseUrl?: string;
+  /** The model ID behind each tier (Settings → Agents → Models). Claude Code
+   *  picks a tier for its own subtasks (titles, compaction, sub-agents); without
+   *  these it uses the IDs its CLI was built with, which may be retired. */
+  modelTierIds?: Record<ModelTier, string>;
   ollamaCloud?: { enabled: boolean; apiKey: string; model: string };
   /** Per-provider settings, keyed by provider id (e.g. "openclaw-agent"). */
   providers?: Record<string, ProviderSettings>;

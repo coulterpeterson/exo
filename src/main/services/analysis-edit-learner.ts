@@ -18,7 +18,7 @@
  */
 import { randomUUID } from "crypto";
 import { createMessage } from "./llm-service";
-import { getFeatureModelConfig } from "../ipc/settings.ipc";
+import { getFeatureModelConfig, getModelIdForTier } from "../ipc/settings.ipc";
 import {
   getDraftMemories,
   saveDraftMemory,
@@ -291,8 +291,8 @@ async function analyzeOverride(override: AnalysisOverride): Promise<AnalysisObse
   }
 
   // Honor the user's provider choice for analysis. When routed to Ollama, we
-  // use the configured Ollama model — the hardcoded Claude model below would
-  // be invalid there. (For Anthropic the hardcoded model wins as before.)
+  // use the configured Ollama model — the Claude tier below would be invalid
+  // there. (For Anthropic this call keeps its own tier, not the analysis one.)
   const { provider, model: ollamaModel } = getFeatureModelConfig("analysis");
   const isOllama = provider === "ollama-cloud";
 
@@ -300,7 +300,7 @@ async function analyzeOverride(override: AnalysisOverride): Promise<AnalysisObse
 
   const response = await createMessage(
     {
-      model: isOllama ? ollamaModel : "claude-sonnet-4-20250514",
+      model: isOllama ? ollamaModel : getModelIdForTier("sonnet"),
       max_tokens: 2048,
       messages: [
         {
@@ -400,7 +400,7 @@ async function matchAnalysisDraftMemories(
 
   const response = await createMessage(
     {
-      model: isOllama ? ollamaModel : "claude-sonnet-4-5-20250929",
+      model: isOllama ? ollamaModel : getModelIdForTier("sonnet"),
       max_tokens: 1024,
       messages: [
         {
@@ -463,7 +463,7 @@ async function classifyScope(
 
   const response = await createMessage(
     {
-      model: isOllama ? ollamaModel : "claude-haiku-4-5-20251001",
+      model: isOllama ? ollamaModel : getModelIdForTier("haiku"),
       max_tokens: 256,
       messages: [
         {

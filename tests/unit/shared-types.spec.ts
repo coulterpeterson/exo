@@ -13,7 +13,7 @@ import {
   CliToolConfigSchema,
   resolveModelId,
   normalizeAnthropicBaseUrl,
-  MODEL_TIER_IDS,
+  DEFAULT_MODEL_TIER_IDS,
   DEFAULT_MODEL_CONFIG,
   DEFAULT_ANALYSIS_PROMPT,
   DEFAULT_DRAFT_PROMPT,
@@ -186,29 +186,22 @@ test.describe("ModelConfig", () => {
 });
 
 test.describe("resolveModelId", () => {
-  test("resolves haiku tier to model ID", () => {
-    const id = resolveModelId("haiku");
-    expect(id).toBe(MODEL_TIER_IDS.haiku);
-    expect(id).toContain("haiku");
-  });
-
-  test("resolves sonnet tier to model ID", () => {
-    const id = resolveModelId("sonnet");
-    expect(id).toBe(MODEL_TIER_IDS.sonnet);
-    expect(id).toContain("sonnet");
-  });
-
-  test("resolves opus tier to model ID", () => {
-    const id = resolveModelId("opus");
-    expect(id).toBe(MODEL_TIER_IDS.opus);
-    expect(id).toContain("opus");
-  });
-
-  test("all tiers have non-empty model IDs", () => {
+  test("each tier uses its default model unless overridden", () => {
     const tiers: ModelTier[] = ["haiku", "sonnet", "opus"];
     for (const tier of tiers) {
-      expect(resolveModelId(tier)).toBeTruthy();
+      expect(resolveModelId(tier)).toBe(DEFAULT_MODEL_TIER_IDS[tier]);
+      expect(resolveModelId(tier)).toContain(tier);
     }
+  });
+
+  test("an override replaces only its own tier, trimmed", () => {
+    const overrides = { sonnet: "  proxy-sonnet  " };
+    expect(resolveModelId("sonnet", overrides)).toBe("proxy-sonnet");
+    expect(resolveModelId("haiku", overrides)).toBe(DEFAULT_MODEL_TIER_IDS.haiku);
+  });
+
+  test("a blank override means the default, not an empty model ID", () => {
+    expect(resolveModelId("opus", { opus: "   " })).toBe(DEFAULT_MODEL_TIER_IDS.opus);
   });
 });
 

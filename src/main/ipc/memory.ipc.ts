@@ -21,7 +21,7 @@ import type {
   MemorySource,
 } from "../../shared/types";
 import { consolidateMemoryScopes } from "../services/draft-edit-learner";
-import { getConfig } from "./settings.ipc";
+import { getConfig, getModelIdForTier } from "./settings.ipc";
 import { createLogger } from "../services/logger";
 
 /**
@@ -213,11 +213,11 @@ export function registerMemoryIpc(): void {
         };
       }
       try {
-        // Simple JSON classification — always haiku, independent of user model config.
+        // Simple JSON classification — always the haiku tier, whatever the per-feature settings.
         // No provider override needed: this is a cheap utility call that always uses Anthropic.
         const response = await createMessage(
           {
-            model: "claude-haiku-4-5-20251001",
+            model: getModelIdForTier("haiku"),
             max_tokens: 256,
             messages: [
               {

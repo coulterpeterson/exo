@@ -1,5 +1,10 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
-import type { IpcResponse, MoveToPriorityRequest, MoveToPriorityResult } from "../shared/types";
+import type {
+  AnthropicModelOption,
+  IpcResponse,
+  MoveToPriorityRequest,
+  MoveToPriorityResult,
+} from "../shared/types";
 import type { LlmHealthStatus } from "../shared/llm-health";
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
@@ -270,6 +275,8 @@ const api = {
       ipcRenderer.invoke("settings:set", config),
     validateApiKey: (apiKey: string, baseUrl?: string): Promise<unknown> =>
       ipcRenderer.invoke("settings:validate-api-key", { apiKey, baseUrl }),
+    listAnthropicModels: (): Promise<IpcResponse<AnthropicModelOption[]>> =>
+      ipcRenderer.invoke("settings:list-anthropic-models"),
     validateOllamaKey: (apiKey: string): Promise<unknown> =>
       ipcRenderer.invoke("settings:validate-ollama-key", { apiKey }),
     getPrompts: (): Promise<unknown> => ipcRenderer.invoke("settings:get-prompts"),

@@ -4,6 +4,9 @@ import {
   type Config,
   type EAConfig,
   type IpcResponse,
+  type AnthropicModelOption,
+  type ModelTierIds,
+  ModelTierIdsSchema,
   type ThemePreference,
   type ModelConfig,
   type ModelTier,
@@ -15,8 +18,8 @@ import {
   DEFAULT_STYLE_PROMPT,
   DEFAULT_AGENT_DRAFTER_PROMPT,
   DEFAULT_MODEL_CONFIG,
-  MODEL_TIER_IDS,
-  resolveModelId,
+  MODEL_TIERS,
+  resolveModelTierIds,
   resolveAgentOllamaConfig,
   resolveBackgroundAgentProviderId,
   DEFAULT_BACKGROUND_AGENT_PROVIDER,
@@ -31,6 +34,7 @@ import {
   setOllamaConfig,
   getUsageStats,
   getCallHistory,
+  listAnthropicModels,
 } from "../services/llm-service";
 import { prefetchService } from "../services/prefetch-service";
 import { agentCoordinator } from "../agents/agent-coordinator";
@@ -141,10 +145,10 @@ export function getConfig(): Config {
   // One-time migration: if user had a custom legacy `model` but no `modelConfig`,
   // map it to a per-feature config so the previous choice isn't silently dropped.
   if (!config.modelConfig && config.model && config.model !== "claude-sonnet-4-20250514") {
-    const legacyTier =
-      (Object.entries(MODEL_TIER_IDS) as [ModelTier, string][]).find(
-        ([, id]) => id === config.model,
-      )?.[0] ?? "sonnet";
+    // Matched by family name rather than exact ID, since the tier defaults
+    // have moved on from the IDs a legacy `model` could hold.
+    const legacyTier: ModelTier =
+      MODEL_TIERS.find((tier) => config.model.includes(tier)) ?? "sonnet";
     const migrated: ModelConfig = { ...DEFAULT_MODEL_CONFIG };
     for (const key of Object.keys(migrated) as (keyof ModelConfig)[]) {
       // Only migrate features that previously used config.model.
@@ -186,10 +190,22 @@ export function getModelConfig(): ModelConfig {
   return { ...DEFAULT_MODEL_CONFIG, ...config.modelConfig };
 }
 
+/** The model ID behind each tier: the user's overrides over the defaults. */
+export function getModelTierIds(): Record<ModelTier, string> {
+  return resolveModelTierIds(getConfig().modelTierIds);
+}
+
+/**
+ * The Anthropic model ID for a tier. For utility calls that pick their own
+ * tier rather than following a feature's setting.
+ */
+export function getModelIdForTier(tier: ModelTier): string {
+  return getModelTierIds()[tier];
+}
+
 /** Resolve the concrete model ID for a given feature. */
 export function getModelIdForFeature(feature: keyof ModelConfig): string {
-  const mc = getModelConfig();
-  return resolveModelId(mc[feature]);
+  return getModelIdForTier(getModelConfig()[feature]);
 }
 
 /**
@@ -228,8 +244,7 @@ export function getFeatureModelConfig(feature: keyof ModelConfig): {
       DEFAULT_OLLAMA_MODEL;
     return { provider, model };
   }
-  const mc = getModelConfig();
-  return { provider: "anthropic", model: resolveModelId(mc[feature]) };
+  return { provider: "anthropic", model: getModelIdForFeature(feature) };
 }
 
 /**
@@ -258,6 +273,24 @@ export function getBackgroundAgentProviderId(): string {
 }
 
 export function registerSettingsIpc(): void {
+  // The models the configured Anthropic endpoint serves, for the model ID
+  // pickers. A proxy may not implement GET /v1/models; the error goes back to
+  // the renderer, which then leaves the IDs as free text.
+  ipcMain.handle(
+    "settings:list-anthropic-models",
+    async (): Promise<IpcResponse<AnthropicModelOption[]>> => {
+      try {
+        return { success: true, data: await listAnthropicModels() };
+      } catch (error) {
+        log.warn({ err: error }, "[Settings] Could not list Anthropic models");
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : "Could not list models",
+        };
+      }
+    },
+  );
+
   // Validate an Anthropic API key with a minimal API call
   ipcMain.handle(
     "settings:validate-api-key",
@@ -273,7 +306,7 @@ export function registerSettingsIpc(): void {
         try {
           model = getModelIdForFeature("senderLookup");
         } catch {
-          model = "claude-haiku-4-5-20251001";
+          model = resolveModelTierIds(undefined).haiku;
         }
 
         // Validate against the endpoint the caller is about to save, not the
@@ -413,6 +446,23 @@ export function registerSettingsIpc(): void {
         } else {
           newConfig = { ...newConfig, anthropicBaseUrl: undefined };
         }
+      }
+      // Store only real overrides: a blank tier means "use the default", and
+      // keeping it unset lets a later change to the defaults reach this install.
+      if ("modelTierIds" in config) {
+        const parsed = ModelTierIdsSchema.safeParse(config.modelTierIds ?? {});
+        if (!parsed.success) {
+          return { success: false, error: "Invalid model IDs." };
+        }
+        const overrides: ModelTierIds = {};
+        for (const tier of MODEL_TIERS) {
+          const id = parsed.data[tier]?.trim();
+          if (id) overrides[tier] = id;
+        }
+        newConfig = {
+          ...newConfig,
+          modelTierIds: Object.keys(overrides).length > 0 ? overrides : undefined,
+        };
       }
       // backgroundAgentProvider routes every background auto-draft to an
       // agent provider. IPC payloads are compile-time-typed only, so guard
@@ -605,9 +655,15 @@ export function registerSettingsIpc(): void {
       // resolveAgentOllamaConfig), use the Ollama model rather than the per-feature
       // Anthropic-tier resolver, otherwise the env-var-remapped destination and the
       // model param in query() can disagree (Anthropic model name → ollama.com → 404).
-      if ("modelConfig" in config || "featureProviders" in config || "ollamaCloud" in config) {
+      if (
+        "modelConfig" in config ||
+        "modelTierIds" in config ||
+        "featureProviders" in config ||
+        "ollamaCloud" in config
+      ) {
         const ollamaConfig = resolveAgentOllamaConfig(newConfig);
         agentCoordinator.updateConfig({
+          modelTierIds: getModelTierIds(),
           // When ollamaConfig is undefined the worker is on Anthropic — must use
           // an Anthropic model name (getModelIdForFeature, which ignores
           // featureProviders) rather than getFeatureModelConfig which could
@@ -632,6 +688,7 @@ export function registerSettingsIpc(): void {
       // construction time, so any of these changes can leave them holding stale values.
       if (
         "modelConfig" in config ||
+        "modelTierIds" in config ||
         "anthropicApiKey" in config ||
         "anthropicBaseUrl" in config ||
         "ollamaCloud" in config ||

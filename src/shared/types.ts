@@ -347,15 +347,46 @@ export const MODEL_TIERS = ["haiku", "sonnet", "opus"] as const;
 export const ModelTierSchema = z.enum(["haiku", "sonnet", "opus"]);
 export type ModelTier = z.infer<typeof ModelTierSchema>;
 
-// Centralized mapping from tier to model ID. Update these when new model versions ship.
-// Note: sonnet maps to 4.5 (not the legacy 4.0 default) — this is an intentional upgrade.
-// Opus uses the non-date-stamped alias because no pinned snapshot is available yet for 4.6.
-// Pin to a date-stamped ID (e.g. "claude-opus-4-6-YYYYMMDD") once Anthropic publishes one.
-export const MODEL_TIER_IDS: Record<ModelTier, string> = {
-  haiku: "claude-haiku-4-5-20251001",
-  sonnet: "claude-sonnet-4-5-20250929",
-  opus: "claude-opus-4-6",
+// Default model behind each tier. A user can point any tier at a different ID
+// (Settings → Agents → Models) — a proxy may serve its own names, and an ID
+// that's retired upstream starts failing with not_found_error until it's moved.
+export const DEFAULT_MODEL_TIER_IDS: Record<ModelTier, string> = {
+  haiku: "claude-haiku-5-5",
+  sonnet: "claude-sonnet-5-5",
+  opus: "claude-opus-5-5",
 };
+
+// Only overrides are stored; a missing or blank tier uses its default, so a
+// future change to the defaults reaches everyone who hasn't chosen otherwise.
+export const ModelTierIdsSchema = z.object({
+  haiku: z.string().optional(),
+  sonnet: z.string().optional(),
+  opus: z.string().optional(),
+});
+export type ModelTierIds = z.infer<typeof ModelTierIdsSchema>;
+
+/** The model ID behind every tier, with blank overrides falling back to defaults. */
+export function resolveModelTierIds(
+  overrides: ModelTierIds | undefined,
+): Record<ModelTier, string> {
+  const resolved = { ...DEFAULT_MODEL_TIER_IDS };
+  for (const tier of MODEL_TIERS) {
+    const id = overrides?.[tier]?.trim();
+    if (id) resolved[tier] = id;
+  }
+  return resolved;
+}
+
+/** The model ID for one tier, given the user's overrides (if any). */
+export function resolveModelId(tier: ModelTier, overrides?: ModelTierIds): string {
+  return resolveModelTierIds(overrides)[tier];
+}
+
+/** A model the configured Anthropic endpoint reports through GET /v1/models. */
+export interface AnthropicModelOption {
+  id: string;
+  displayName: string;
+}
 
 // Display labels for the UI
 export const MODEL_TIER_LABELS: Record<ModelTier, string> = {
@@ -399,11 +430,6 @@ export const DEFAULT_MODEL_CONFIG: ModelConfig = {
   styleInference: "opus",
   styleLearning: "sonnet",
 };
-
-/** Resolve a model tier to its concrete model ID string. */
-export function resolveModelId(tier: ModelTier): string {
-  return MODEL_TIER_IDS[tier];
-}
 
 /**
  * Anthropic's public API endpoint — the Anthropic SDK's own default when
@@ -528,6 +554,7 @@ export const ConfigSchema = z.object({
   // via getModelIdForFeature(). Kept in the schema so existing config files parse without error.
   model: z.string().default("claude-sonnet-4-20250514"),
   modelConfig: ModelConfigSchema.optional(),
+  modelTierIds: ModelTierIdsSchema.optional(),
   dryRun: z.boolean().default(false),
   anthropicApiKey: z.string().optional(),
   // Overrides the endpoint every Anthropic SDK call in the app resolves to

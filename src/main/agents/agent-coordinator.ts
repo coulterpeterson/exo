@@ -10,7 +10,12 @@ import type {
   WorkerMessage,
 } from "./types";
 import { getEmailSyncService } from "../ipc/sync.ipc";
-import { getConfig, getFeatureModelConfig, getModelIdForFeature } from "../ipc/settings.ipc";
+import {
+  getConfig,
+  getFeatureModelConfig,
+  getModelIdForFeature,
+  getModelTierIds,
+} from "../ipc/settings.ipc";
 import { resolveAgentOllamaConfig } from "../../shared/types";
 import * as db from "../db";
 import { buildStyleContext } from "../services/style-profiler";
@@ -76,6 +81,7 @@ export class AgentCoordinator {
       model: ollamaConfig?.model ?? getModelIdForFeature("agentDrafter"),
       anthropicApiKey: apiKey,
       anthropicBaseUrl: appConfig.anthropicBaseUrl,
+      modelTierIds: getModelTierIds(),
       ollamaCloud: ollamaConfig,
       browserConfig: browser
         ? {

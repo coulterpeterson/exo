@@ -20,7 +20,7 @@ import type {
   AgentFrameworkConfig,
   ToolExecutorFn,
 } from "../types";
-import type { CliToolConfig } from "../../../shared/types";
+import type { CliToolConfig, ModelTier } from "../../../shared/types";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { buildBashPreToolUseHook } from "./bash-hook";
 import { buildConnectedServicesHook } from "./connected-services-hook";
@@ -176,6 +176,23 @@ const MODEL_ENV_VARS = [
  * users will then have no Anthropic credential to re-add, breaking any
  * MCP server that calls api.anthropic.com.
  */
+/**
+ * Point Claude Code's per-tier model vars at the app's tier mapping, and clear
+ * the rest so nothing inherited from the shell can redirect the agent. With no
+ * mapping every var is cleared and the CLI uses its built-in defaults.
+ */
+function setTierModelEnv(
+  env: Record<string, string>,
+  tierIds: Record<ModelTier, string> | undefined,
+): void {
+  for (const k of MODEL_ENV_VARS) delete env[k];
+  if (!tierIds) return;
+  env.ANTHROPIC_DEFAULT_HAIKU_MODEL = tierIds.haiku;
+  env.ANTHROPIC_DEFAULT_SONNET_MODEL = tierIds.sonnet;
+  env.ANTHROPIC_DEFAULT_OPUS_MODEL = tierIds.opus;
+  env.ANTHROPIC_SMALL_FAST_MODEL = tierIds.haiku;
+}
+
 const LLM_ROUTING_ENV_VARS = [
   "ANTHROPIC_BASE_URL",
   "ANTHROPIC_AUTH_TOKEN",
@@ -622,12 +639,12 @@ export class ClaudeAgentProvider implements AgentProvider {
         delete env.ANTHROPIC_BASE_URL;
       }
       delete env.ANTHROPIC_AUTH_TOKEN;
-      for (const k of MODEL_ENV_VARS) delete env[k];
+      setTierModelEnv(env, this.frameworkConfig.modelTierIds);
     } else {
       delete env.ANTHROPIC_API_KEY;
       delete env.ANTHROPIC_BASE_URL;
       delete env.ANTHROPIC_AUTH_TOKEN;
-      for (const k of MODEL_ENV_VARS) delete env[k];
+      setTierModelEnv(env, this.frameworkConfig.modelTierIds);
     }
 
     // Prevent cli.js from detecting a "nested session" if CLAUDECODE leaks into

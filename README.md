@@ -9,6 +9,12 @@ a local proxy, a gateway, or an on-prem deployment instead of `api.anthropic.com
 instructions are sent as the first user message rather than as a `system` prompt, which is what
 CLI-bridge proxies expect (they substitute their own system prompt and discard yours).
 
+**Choose the model behind each tier.** Settings → Agents → Models sets which model ID Haiku,
+Sonnet and Opus send, with the models your endpoint lists offered beside each field. Every
+feature follows it, including the agent's own subtasks. The defaults are the current Claude
+models, so a retired model or a proxy that names models differently is a settings change rather
+than a release. The per-feature tier choices moved there from the General tab.
+
 **Instructions for each MCP server.** Every custom MCP server in Settings → Agents has its own
 instructions box, telling the agent when and how to use that service — "before offering a sponsor
 a date, check the video planner for open weeks", say. The text is added to the agent's system

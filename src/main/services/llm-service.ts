@@ -18,24 +18,31 @@ import type {
   TextBlockParam,
   ContentBlockParam,
 } from "@anthropic-ai/sdk/resources/messages";
-import { DEFAULT_ANTHROPIC_BASE_URL, type LlmProvider } from "../../shared/types";
+import {
+  DEFAULT_ANTHROPIC_BASE_URL,
+  type AnthropicModelOption,
+  type LlmProvider,
+} from "../../shared/types";
 import { createLogger } from "./logger";
 import { randomUUID } from "crypto";
 
 const log = createLogger("llm");
 
-// Approximate pricing per million tokens. Last updated: 2026-03-29.
+// Approximate pricing per million tokens. Last updated: 2026-12-03.
 // These are approximate and will drift as Anthropic updates pricing.
 // TODO: Make updatable without code changes (config file or API).
 const PRICING: Record<
   string,
   { input: number; output: number; cacheRead: number; cacheWrite: number }
 > = {
+  "claude-opus-5-5": { input: 4.0, output: 20.0, cacheRead: 0.2, cacheWrite: 5.0 },
+  "claude-sonnet-5-5": { input: 2.0, output: 10.0, cacheRead: 0.1, cacheWrite: 2.5 },
+  "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
   "claude-opus-4-20250514": { input: 15.0, output: 75.0, cacheRead: 1.5, cacheWrite: 18.75 },
-  "claude-opus-4-6": { input: 15.0, output: 75.0, cacheRead: 1.5, cacheWrite: 18.75 },
+  "claude-opus-4-6": { input: 5.0, output: 25.0, cacheRead: 0.5, cacheWrite: 6.25 },
   "claude-sonnet-4-20250514": { input: 3.0, output: 15.0, cacheRead: 0.3, cacheWrite: 3.75 },
   "claude-sonnet-4-5-20250929": { input: 3.0, output: 15.0, cacheRead: 0.3, cacheWrite: 3.75 },
-  "claude-haiku-4-5-20251001": { input: 0.8, output: 4.0, cacheRead: 0.08, cacheWrite: 1.0 },
+  "claude-haiku-4-5-20251001": { input: 1.0, output: 5.0, cacheRead: 0.1, cacheWrite: 1.25 },
   // Older model IDs that may still be in use
   "claude-3-5-sonnet-20241022": { input: 3.0, output: 15.0, cacheRead: 0.3, cacheWrite: 3.75 },
   "claude-3-5-haiku-20241022": { input: 0.8, output: 4.0, cacheRead: 0.08, cacheWrite: 1.0 },
@@ -145,6 +152,20 @@ export function getClient(): Anthropic {
     );
   }
   return _defaultClient;
+}
+
+/**
+ * Every model the configured Anthropic endpoint lists (GET /v1/models).
+ * Proxies often answer in the OpenAI shape, which has no display_name.
+ */
+export async function listAnthropicModels(): Promise<AnthropicModelOption[]> {
+  const models: AnthropicModelOption[] = [];
+  for await (const model of getClient().models.list({ limit: 100 })) {
+    if (typeof model.id !== "string" || !model.id) continue;
+    const displayName = typeof model.display_name === "string" ? model.display_name : model.id;
+    models.push({ id: model.id, displayName });
+  }
+  return models;
 }
 
 // --- Ollama Cloud client (ollama.com, Anthropic-compatible endpoint) ---

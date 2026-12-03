@@ -11,7 +11,7 @@
  */
 import { randomUUID } from "crypto";
 import { createMessage, getClient, recordStreamingCall } from "./llm-service";
-import { getConfig, getModelIdForFeature } from "../ipc/settings.ipc";
+import { getConfig, getModelIdForFeature, getModelIdForTier } from "../ipc/settings.ipc";
 import {
   getThreadDraftBody,
   getDraftMemories,
@@ -193,10 +193,10 @@ async function analyzeDraftEdit(params: {
   const stream = client.messages.stream({
     model,
     max_tokens: 16000,
-    thinking: {
-      type: "enabled",
-      budget_tokens: 10000,
-    },
+    // Adaptive, not a fixed budget: current models reject budget_tokens with a
+    // 400. "summarized" keeps the reasoning readable in the debug log below;
+    // newer models otherwise return it empty.
+    thinking: { type: "adaptive", display: "summarized" },
     messages: [
       {
         role: "user",
@@ -359,7 +359,7 @@ async function matchDraftMemories(
 ): Promise<Array<{ observationIndex: number; matchedDraftMemoryId: string | null }>> {
   const response = await createMessage(
     {
-      model: "claude-sonnet-4-5-20250929",
+      model: getModelIdForTier("sonnet"),
       max_tokens: 1024,
       messages: [
         {
@@ -438,7 +438,7 @@ export async function filterAgainstPromotedMemories(
 
   const response = await createMessage(
     {
-      model: "claude-sonnet-4-5-20250929",
+      model: getModelIdForTier("sonnet"),
       max_tokens: 1024,
       messages: [
         {
@@ -542,7 +542,7 @@ export async function consolidateMemoryScopes(
 
   const response = await createMessage(
     {
-      model: "claude-sonnet-4-5-20250929",
+      model: getModelIdForTier("sonnet"),
       max_tokens: 1024,
       messages: [
         {

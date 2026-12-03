@@ -17,6 +17,7 @@ import {
   type McpServerConfig,
   type ModelConfig,
   type ModelTier,
+  type ModelTierIds,
   type CliToolConfig,
   LLM_PROVIDERS,
   type LlmProvider,
@@ -40,6 +41,7 @@ import { SnippetsEditor } from "./SnippetsEditor";
 import { MemoriesTab } from "./MemoriesTab";
 import { ExtensionsTab } from "./ExtensionsTab";
 import { OllamaModelSelect } from "./OllamaModelSelect";
+import { ModelTierIdsEditor } from "./ModelTierIdsEditor";
 
 interface SettingsPanelProps {
   onClose: () => void;
@@ -109,6 +111,10 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
   const [modelConfig, setModelConfig] = useState<ModelConfig>(DEFAULT_MODEL_CONFIG);
   const [featureProviders, setFeatureProviders] = useState<Record<string, LlmProvider>>({});
   const [ollamaModels, setOllamaModels] = useState<Record<string, string>>({});
+  const [modelTierIds, setModelTierIds] = useState<ModelTierIds>({});
+  const [isSavingModels, setIsSavingModels] = useState(false);
+  // "saved" for transient success feedback, any other string is an error message
+  const [modelsSaveResult, setModelsSaveResult] = useState<string | null>(null);
   const [isSavingGeneral, setIsSavingGeneral] = useState(false);
   // "saved" for transient success feedback, any other string is an error message
   const [generalSaveResult, setGeneralSaveResult] = useState<string | null>(null);
@@ -310,6 +316,7 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
       setExaApiKey(generalConfig.exaApiKey ?? "");
       setSyncDraftsToGmail(generalConfig.syncDraftsToGmail ?? false);
       setModelConfig({ ...DEFAULT_MODEL_CONFIG, ...generalConfig.modelConfig });
+      setModelTierIds(generalConfig.modelTierIds ?? {});
       setFeatureProviders(generalConfig.featureProviders ?? {});
       const ollamaFeatureModels = generalConfig.ollamaCloud?.featureModels;
       if (ollamaFeatureModels) {
@@ -518,16 +525,9 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
         senderLookupProvider,
         exaApiKey: exaApiKey || undefined,
         syncDraftsToGmail,
-        modelConfig,
+        // Saved here as well as with the models: switching the sender lookup
+        // backend away from Exa resets featureProviders.senderLookup.
         featureProviders,
-        backgroundAgentProvider,
-        // Only send featureModels here — apiKey and defaultModel are owned by the
-        // ExtensionsTab. Spreading the cached ollamaCloud here can carry a stale
-        // empty apiKey from before the user saved one in ExtensionsTab; the backend
-        // deep-merge uses `incoming.apiKey ?? existing` so an empty string would
-        // overwrite the freshly-saved key. By omitting apiKey/defaultModel, the
-        // deep-merge falls through to the existing values for those fields.
-        ollamaCloud: { featureModels: ollamaModels },
         githubToken: githubToken || undefined,
         allowPrereleaseUpdates,
       })) as { success: boolean; error?: string } | undefined;
@@ -543,6 +543,38 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
       setGeneralSaveResult(error instanceof Error ? error.message : "Could not save settings.");
     } finally {
       setIsSavingGeneral(false);
+    }
+  };
+
+  const handleSaveModels = async () => {
+    setIsSavingModels(true);
+    setModelsSaveResult(null);
+    try {
+      const result = (await window.api.settings.set({
+        modelConfig,
+        modelTierIds,
+        featureProviders,
+        backgroundAgentProvider,
+        // Only send featureModels here — apiKey and defaultModel are owned by the
+        // ExtensionsTab. Spreading the cached ollamaCloud here can carry a stale
+        // empty apiKey from before the user saved one in ExtensionsTab; the backend
+        // deep-merge uses `incoming.apiKey ?? existing` so an empty string would
+        // overwrite the freshly-saved key. By omitting apiKey/defaultModel, the
+        // deep-merge falls through to the existing values for those fields.
+        ollamaCloud: { featureModels: ollamaModels },
+      })) as IpcResponse<void>;
+      if (result.success) {
+        setModelsSaveResult("saved");
+        // Functional clear so a later save's error can't be wiped by this timer
+        setTimeout(() => setModelsSaveResult((v) => (v === "saved" ? null : v)), 2000);
+      } else {
+        setModelsSaveResult(result.error ?? "Could not save settings.");
+      }
+      queryClient.invalidateQueries({ queryKey: ["general-config"] });
+    } catch (error) {
+      setModelsSaveResult(error instanceof Error ? error.message : "Could not save settings.");
+    } finally {
+      setIsSavingModels(false);
     }
   };
 
@@ -1480,217 +1512,6 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                       an Anthropic key under AI Provider).
                     </p>
                   )}
-                </div>
-              </div>
-
-              {/* AI Models */}
-              <div className="bg-white dark:bg-gray-800 p-4 rounded-lg border border-gray-200 dark:border-gray-600 mb-6">
-                <div className="mb-3">
-                  <h3 className="font-semibold text-gray-900 dark:text-gray-100">AI Models</h3>
-                  <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
-                    Choose which provider and model runs each feature. For Anthropic, Haiku is
-                    fastest and cheapest, Opus is most capable.
-                  </p>
-                </div>
-                <div className="space-y-3">
-                  {[
-                    {
-                      key: "analysis" as const,
-                      label: "Email Analysis",
-                      description: "Triaging which emails need replies",
-                    },
-                    {
-                      key: "drafts" as const,
-                      label: "Draft Generation",
-                      description: "Writing reply drafts",
-                    },
-                    {
-                      key: "refinement" as const,
-                      label: "Draft Refinement",
-                      description: "Improving drafts based on feedback",
-                    },
-                    {
-                      key: "calendaring" as const,
-                      label: "Scheduling Detection",
-                      description: "Identifying calendar-related emails",
-                    },
-                    {
-                      key: "archiveReady" as const,
-                      label: "Archive-Ready Analysis",
-                      description: "Detecting completed conversations",
-                    },
-                    {
-                      key: "senderLookup" as const,
-                      label: "Sender Lookup",
-                      description: "Web search for sender info",
-                    },
-                    {
-                      key: "agentDrafter" as const,
-                      label: "Agent Drafter",
-                      description: "Background auto-drafts for new emails and “Regenerate draft”",
-                    },
-                    {
-                      key: "agentChat" as const,
-                      label: "Agent Chat",
-                      description: "Interactive agent sidebar conversations",
-                    },
-                    {
-                      key: "styleLearning" as const,
-                      label: "Style Learning",
-                      description: "Learning your writing style from edits you make before sending",
-                    },
-                  ].map(({ key, label, description }) => {
-                    const provider = featureProviders[key] ?? "anthropic";
-                    // The Agent Drafter row doubles as the background-agent runtime
-                    // picker: OpenCode/Hostler route background drafts to that agent
-                    // provider (backgroundAgentProvider, model configured in the
-                    // Extensions tab), while Anthropic/Ollama keep the built-in
-                    // Claude agent and pick which model it uses. While an external
-                    // runtime is selected, featureProviders.agentDrafter is hidden
-                    // but still saved — it keeps gating resolveAgentOllamaConfig
-                    // (the shared agent worker's Ollama routing) alongside agentChat.
-                    const isBackgroundAgentRow = key === "agentDrafter";
-                    const externalRuntime =
-                      isBackgroundAgentRow &&
-                      backgroundAgentProvider !== DEFAULT_BACKGROUND_AGENT_PROVIDER;
-                    return (
-                      <div
-                        key={key}
-                        className="py-2 border-b border-gray-100 dark:border-gray-700 last:border-0"
-                      >
-                        <div className="flex items-center justify-between">
-                          <div className="flex-1 min-w-0 mr-4">
-                            <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
-                              {label}
-                            </p>
-                            <p className="text-xs text-gray-500 dark:text-gray-400">
-                              {description}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <select
-                              value={externalRuntime ? backgroundAgentProvider : provider}
-                              onChange={(e) => {
-                                const p = e.target.value;
-                                if (isBackgroundAgentRow) {
-                                  const sel = applyAgentDrafterSelection(p);
-                                  if (!sel) return;
-                                  setBackgroundAgentProvider(sel.backgroundAgentProvider);
-                                  const llm = sel.agentDrafterProvider;
-                                  if (llm) {
-                                    setFeatureProviders((prev) => ({ ...prev, [key]: llm }));
-                                  }
-                                  return;
-                                }
-                                if ((LLM_PROVIDERS as readonly string[]).includes(p)) {
-                                  setFeatureProviders((prev) => ({
-                                    ...prev,
-                                    [key]: p as LlmProvider,
-                                  }));
-                                }
-                              }}
-                              aria-label={`Provider for ${label}`}
-                              className="px-2 py-1.5 text-sm border border-gray-300 dark:border-gray-500 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                            >
-                              <option value="anthropic">Anthropic</option>
-                              {/* For senderLookup, the Ollama option is only honored when
-                                the search backend is Exa — the Anthropic backend bundles
-                                search + parse into one web_search tool call, which doesn't
-                                exist on Ollama. Hide it on the Anthropic backend to avoid
-                                saving a route that can't be honored at call time. */}
-                              {/* styleLearning never offers Ollama: it analyses the
-                                edit with an extended-thinking stream, which has no
-                                Ollama equivalent, so the model always resolves to
-                                the Anthropic tier. Offering the route would save a
-                                preference the call can't honor. */}
-                              {key !== "styleLearning" &&
-                                (key !== "senderLookup" || senderLookupProvider === "exa") && (
-                                  <option value="ollama-cloud">Ollama Cloud</option>
-                                )}
-                              {isBackgroundAgentRow && (
-                                <>
-                                  <option value="opencode" disabled={!opencodeRuntimeAvailable}>
-                                    OpenCode
-                                  </option>
-                                  <option value="hostler" disabled={!hostlerRuntimeAvailable}>
-                                    Hostler (cloud)
-                                  </option>
-                                  {/* A hand-edited or installed provider id has no fixed
-                                      option — render it so the select reflects the saved
-                                      value the fallback warning references, instead of
-                                      showing a blank control. */}
-                                  {externalRuntime &&
-                                    backgroundAgentProvider !== "opencode" &&
-                                    backgroundAgentProvider !== "hostler" && (
-                                      <option value={backgroundAgentProvider} disabled>
-                                        {backgroundAgentProvider}
-                                      </option>
-                                    )}
-                                </>
-                              )}
-                            </select>
-                            {externalRuntime ? (
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab("extensions")}
-                                className="text-xs text-blue-600 dark:text-blue-400 hover:underline"
-                              >
-                                Model set in Extensions
-                              </button>
-                            ) : provider === "anthropic" ? (
-                              <select
-                                value={modelConfig[key]}
-                                onChange={(e) => {
-                                  const tier = e.target.value;
-                                  if ((MODEL_TIERS as readonly string[]).includes(tier)) {
-                                    setModelConfig((prev) => ({
-                                      ...prev,
-                                      [key]: tier as ModelTier,
-                                    }));
-                                  }
-                                }}
-                                aria-label={`Model tier for ${label}`}
-                                className="px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-500 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                              >
-                                {MODEL_TIERS.map((tier) => (
-                                  <option key={tier} value={tier}>
-                                    {MODEL_TIER_LABELS[tier]}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              <OllamaModelSelect
-                                value={ollamaModels[key] ?? DEFAULT_OLLAMA_MODEL}
-                                onChange={(v) => setOllamaModels((prev) => ({ ...prev, [key]: v }))}
-                                ariaLabel={`Ollama model for ${label}`}
-                                selectClassName="w-48 px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-500 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                                inputClassName="w-48 px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-500 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                              />
-                            )}
-                          </div>
-                        </div>
-                        {isBackgroundAgentRow &&
-                          effectiveBackgroundProvider !== backgroundAgentProvider && (
-                            <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
-                              {backgroundAgentProvider === "opencode"
-                                ? "OpenCode is disabled — background drafts fall back to the built-in agent until it's re-enabled."
-                                : backgroundAgentProvider === "hostler"
-                                  ? `Hostler is ${generalConfig?.hostler?.enabled ? "missing an API key" : "disabled"} — background drafts fall back to the built-in agent until it's configured.`
-                                  : `"${backgroundAgentProvider}" isn't available — background drafts fall back to the built-in agent until it's configured.`}
-                            </p>
-                          )}
-                        {isBackgroundAgentRow &&
-                          generalConfig &&
-                          !opencodeRuntimeAvailable &&
-                          !hostlerRuntimeAvailable && (
-                            <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
-                              Enable OpenCode or Hostler in Settings → Extensions to run background
-                              drafts through them.
-                            </p>
-                          )}
-                      </div>
-                    );
-                  })}
                 </div>
               </div>
 
@@ -3139,8 +2960,8 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                     className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm font-mono bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-400"
                   />
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
-                    Applies to email analysis, drafting, refinement and sender lookup. Agent runs
-                    that use the Claude Agent SDK are routed separately and keep using Anthropic.
+                    Applies to email analysis, drafting, refinement, sender lookup, and agent runs
+                    authenticated with the key above.
                   </p>
                 </div>
 
@@ -3237,6 +3058,252 @@ export function SettingsPanel({ onClose, initialTab }: SettingsPanelProps) {
                   </p>
                 </div>
               )}
+            </div>
+
+            {/* Models */}
+            <div
+              className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-600 p-6"
+              data-testid="models-settings"
+            >
+              <h4 className="text-base font-medium text-gray-900 dark:text-gray-100 mb-1">
+                Models
+              </h4>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
+                Choose which provider and model runs each feature. For Anthropic, Haiku is fastest
+                and cheapest, Opus is most capable.
+              </p>
+
+              <h5 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                Anthropic model IDs
+              </h5>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+                The model each tier sends to your Anthropic API endpoint. Change one when a model is
+                retired or your proxy names models differently.
+              </p>
+              <ModelTierIdsEditor
+                value={modelTierIds}
+                onChange={setModelTierIds}
+                baseUrl={generalConfig?.anthropicBaseUrl}
+              />
+
+              <h5 className="text-sm font-medium text-gray-700 dark:text-gray-300 mt-6 mb-1">
+                Per feature
+              </h5>
+              <div className="space-y-3">
+                {[
+                  {
+                    key: "analysis" as const,
+                    label: "Email Analysis",
+                    description: "Triaging which emails need replies",
+                  },
+                  {
+                    key: "drafts" as const,
+                    label: "Draft Generation",
+                    description: "Writing reply drafts",
+                  },
+                  {
+                    key: "refinement" as const,
+                    label: "Draft Refinement",
+                    description: "Improving drafts based on feedback",
+                  },
+                  {
+                    key: "calendaring" as const,
+                    label: "Scheduling Detection",
+                    description: "Identifying calendar-related emails",
+                  },
+                  {
+                    key: "archiveReady" as const,
+                    label: "Archive-Ready Analysis",
+                    description: "Detecting completed conversations",
+                  },
+                  {
+                    key: "senderLookup" as const,
+                    label: "Sender Lookup",
+                    description: "Web search for sender info",
+                  },
+                  {
+                    key: "agentDrafter" as const,
+                    label: "Agent Drafter",
+                    description: "Background auto-drafts for new emails and “Regenerate draft”",
+                  },
+                  {
+                    key: "agentChat" as const,
+                    label: "Agent Chat",
+                    description: "Interactive agent sidebar conversations",
+                  },
+                  {
+                    key: "styleLearning" as const,
+                    label: "Style Learning",
+                    description: "Learning your writing style from edits you make before sending",
+                  },
+                ].map(({ key, label, description }) => {
+                  const provider = featureProviders[key] ?? "anthropic";
+                  // The Agent Drafter row doubles as the background-agent runtime
+                  // picker: OpenCode/Hostler route background drafts to that agent
+                  // provider (backgroundAgentProvider, model configured in the
+                  // Extensions tab), while Anthropic/Ollama keep the built-in
+                  // Claude agent and pick which model it uses. While an external
+                  // runtime is selected, featureProviders.agentDrafter is hidden
+                  // but still saved — it keeps gating resolveAgentOllamaConfig
+                  // (the shared agent worker's Ollama routing) alongside agentChat.
+                  const isBackgroundAgentRow = key === "agentDrafter";
+                  const externalRuntime =
+                    isBackgroundAgentRow &&
+                    backgroundAgentProvider !== DEFAULT_BACKGROUND_AGENT_PROVIDER;
+                  return (
+                    <div
+                      key={key}
+                      className="py-2 border-b border-gray-100 dark:border-gray-700 last:border-0"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex-1 min-w-0 mr-4">
+                          <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
+                            {label}
+                          </p>
+                          <p className="text-xs text-gray-500 dark:text-gray-400">{description}</p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={externalRuntime ? backgroundAgentProvider : provider}
+                            onChange={(e) => {
+                              const p = e.target.value;
+                              if (isBackgroundAgentRow) {
+                                const sel = applyAgentDrafterSelection(p);
+                                if (!sel) return;
+                                setBackgroundAgentProvider(sel.backgroundAgentProvider);
+                                const llm = sel.agentDrafterProvider;
+                                if (llm) {
+                                  setFeatureProviders((prev) => ({ ...prev, [key]: llm }));
+                                }
+                                return;
+                              }
+                              if ((LLM_PROVIDERS as readonly string[]).includes(p)) {
+                                setFeatureProviders((prev) => ({
+                                  ...prev,
+                                  [key]: p as LlmProvider,
+                                }));
+                              }
+                            }}
+                            aria-label={`Provider for ${label}`}
+                            className="px-2 py-1.5 text-sm border border-gray-300 dark:border-gray-500 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                          >
+                            <option value="anthropic">Anthropic</option>
+                            {/* For senderLookup, the Ollama option is only honored when
+                              the search backend is Exa — the Anthropic backend bundles
+                              search + parse into one web_search tool call, which doesn't
+                              exist on Ollama. Hide it on the Anthropic backend to avoid
+                              saving a route that can't be honored at call time. */}
+                            {/* styleLearning never offers Ollama: it analyses the
+                              edit with an extended-thinking stream, which has no
+                              Ollama equivalent, so the model always resolves to
+                              the Anthropic tier. Offering the route would save a
+                              preference the call can't honor. */}
+                            {key !== "styleLearning" &&
+                              (key !== "senderLookup" || senderLookupProvider === "exa") && (
+                                <option value="ollama-cloud">Ollama Cloud</option>
+                              )}
+                            {isBackgroundAgentRow && (
+                              <>
+                                <option value="opencode" disabled={!opencodeRuntimeAvailable}>
+                                  OpenCode
+                                </option>
+                                <option value="hostler" disabled={!hostlerRuntimeAvailable}>
+                                  Hostler (cloud)
+                                </option>
+                                {/* A hand-edited or installed provider id has no fixed
+                                    option — render it so the select reflects the saved
+                                    value the fallback warning references, instead of
+                                    showing a blank control. */}
+                                {externalRuntime &&
+                                  backgroundAgentProvider !== "opencode" &&
+                                  backgroundAgentProvider !== "hostler" && (
+                                    <option value={backgroundAgentProvider} disabled>
+                                      {backgroundAgentProvider}
+                                    </option>
+                                  )}
+                              </>
+                            )}
+                          </select>
+                          {externalRuntime ? (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab("extensions")}
+                              className="text-xs text-blue-600 dark:text-blue-400 hover:underline"
+                            >
+                              Model set in Extensions
+                            </button>
+                          ) : provider === "anthropic" ? (
+                            <select
+                              value={modelConfig[key]}
+                              onChange={(e) => {
+                                const tier = e.target.value;
+                                if ((MODEL_TIERS as readonly string[]).includes(tier)) {
+                                  setModelConfig((prev) => ({
+                                    ...prev,
+                                    [key]: tier as ModelTier,
+                                  }));
+                                }
+                              }}
+                              aria-label={`Model tier for ${label}`}
+                              className="px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-500 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                            >
+                              {MODEL_TIERS.map((tier) => (
+                                <option key={tier} value={tier}>
+                                  {MODEL_TIER_LABELS[tier]}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <OllamaModelSelect
+                              value={ollamaModels[key] ?? DEFAULT_OLLAMA_MODEL}
+                              onChange={(v) => setOllamaModels((prev) => ({ ...prev, [key]: v }))}
+                              ariaLabel={`Ollama model for ${label}`}
+                              selectClassName="w-48 px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-500 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                              inputClassName="w-48 px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-500 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                            />
+                          )}
+                        </div>
+                      </div>
+                      {isBackgroundAgentRow &&
+                        effectiveBackgroundProvider !== backgroundAgentProvider && (
+                          <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
+                            {backgroundAgentProvider === "opencode"
+                              ? "OpenCode is disabled — background drafts fall back to the built-in agent until it's re-enabled."
+                              : backgroundAgentProvider === "hostler"
+                                ? `Hostler is ${generalConfig?.hostler?.enabled ? "missing an API key" : "disabled"} — background drafts fall back to the built-in agent until it's configured.`
+                                : `"${backgroundAgentProvider}" isn't available — background drafts fall back to the built-in agent until it's configured.`}
+                          </p>
+                        )}
+                      {isBackgroundAgentRow &&
+                        generalConfig &&
+                        !opencodeRuntimeAvailable &&
+                        !hostlerRuntimeAvailable && (
+                          <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
+                            Enable OpenCode or Hostler in Settings → Extensions to run background
+                            drafts through them.
+                          </p>
+                        )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex justify-end items-center gap-3 mt-4">
+                {modelsSaveResult && modelsSaveResult !== "saved" && (
+                  <p className="text-sm text-red-600 dark:text-red-400">{modelsSaveResult}</p>
+                )}
+                <button
+                  onClick={handleSaveModels}
+                  disabled={isSavingModels || !generalConfigFresh}
+                  className={`px-4 py-2 text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-50 ${
+                    modelsSaveResult === "saved"
+                      ? "bg-green-600 dark:bg-green-500"
+                      : "bg-blue-600 dark:bg-blue-500 hover:bg-blue-700 dark:hover:bg-blue-600"
+                  }`}
+                >
+                  {isSavingModels ? "Saving..." : modelsSaveResult === "saved" ? "Saved" : "Save"}
+                </button>
+              </div>
             </div>
 
             {/* Browser Automation */}

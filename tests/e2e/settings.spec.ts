@@ -1,6 +1,11 @@
 import { test, expect, Page, ElectronApplication } from "@playwright/test";
 import { launchElectronApp, closeApp } from "./launch-helpers";
 
+/** Model settings live in the Agents tab and save with their own button. */
+async function saveModels(page: Page): Promise<void> {
+  await page.getByTestId("models-settings").getByRole("button", { name: "Save" }).click();
+}
+
 /**
  * E2E Tests for the Settings panel.
  *
@@ -469,13 +474,14 @@ test.describe("Settings Panel - Agent Drafter runtime picker", () => {
   test("an enabled runtime is selectable in the Agent Drafter row", async () => {
     await page.locator("button[aria-label='Settings']").click();
     await expect(page.locator("h1:has-text('Settings')")).toBeVisible({ timeout: 5000 });
+    await page.locator("button:has-text('Agents')").click();
 
     const select = page.getByLabel("Provider for Agent Drafter");
     await select.scrollIntoViewIfNeeded();
     await expect(select.locator("option[value='opencode']")).toBeEnabled();
   });
 
-  test("selecting an external runtime persists only after Save Changes", async () => {
+  test("selecting an external runtime persists only after saving", async () => {
     const select = page.getByLabel("Provider for Agent Drafter");
     await select.selectOption("opencode");
 
@@ -489,7 +495,7 @@ test.describe("Settings Panel - Agent Drafter runtime picker", () => {
     };
     expect(before.data?.backgroundAgentProvider ?? "claude").toBe("claude");
 
-    await page.getByRole("button", { name: "Save Changes" }).click();
+    await saveModels(page);
     await expect
       .poll(async () => {
         const cfg = (await page.evaluate(() => window.api.settings.get())) as {
@@ -506,7 +512,7 @@ test.describe("Settings Panel - Agent Drafter runtime picker", () => {
 
     await expect(page.getByLabel("Model tier for Agent Drafter")).toBeVisible();
 
-    await page.getByRole("button", { name: "Save Changes" }).click();
+    await saveModels(page);
     await expect
       .poll(async () => {
         const cfg = (await page.evaluate(() => window.api.settings.get())) as {
@@ -536,6 +542,7 @@ test.describe("Settings Panel - Agent Drafter runtime picker", () => {
 
     await page.locator("button[aria-label='Settings']").click();
     await expect(page.locator("h1:has-text('Settings')")).toBeVisible({ timeout: 5000 });
+    await page.locator("button:has-text('Agents')").click();
 
     const select = page.getByLabel("Provider for Agent Drafter");
     await select.scrollIntoViewIfNeeded();
