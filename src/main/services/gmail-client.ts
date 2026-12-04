@@ -21,6 +21,7 @@ import type {
 import { getAccounts } from "../db";
 import { getDataDir } from "../data-dir";
 import { toMailAddresses } from "../utils/address-formatting";
+import { collectHistoryChanges, type HistoryChanges } from "./gmail-history";
 import { createLogger } from "./logger";
 
 const log = createLogger("gmail");
@@ -1704,10 +1705,12 @@ export class GmailClient {
   }> {
     const gmail = this.gmail!;
 
-    const newMessageIds: string[] = [];
-    const deletedMessageIds: string[] = [];
-    const readMessageIds: string[] = [];
-    const unreadMessageIds: string[] = [];
+    const changes: HistoryChanges = {
+      newMessageIds: [],
+      deletedMessageIds: [],
+      readMessageIds: [],
+      unreadMessageIds: [],
+    };
     let latestHistoryId = startHistoryId;
 
     // Fetch history for a single label, accumulating into the shared arrays above.
@@ -1730,55 +1733,7 @@ export class GmailClient {
           pageToken,
         });
 
-        const history = response.data.history || [];
-
-        for (const item of history) {
-          if (item.messagesAdded) {
-            for (const msg of item.messagesAdded) {
-              if (msg.message?.id && msg.message?.labelIds?.includes(labelId)) {
-                newMessageIds.push(msg.message.id);
-              }
-            }
-          }
-
-          if (item.messagesDeleted) {
-            for (const msg of item.messagesDeleted) {
-              if (msg.message?.id) {
-                deletedMessageIds.push(msg.message.id);
-              }
-            }
-          }
-
-          if (item.labelsRemoved) {
-            for (const labelChange of item.labelsRemoved) {
-              if (!labelChange.message?.id) continue;
-              // Archived (INBOX label removed)
-              if (labelChange.labelIds?.includes("INBOX")) {
-                deletedMessageIds.push(labelChange.message.id);
-              }
-              // Marked as read (UNREAD label removed)
-              if (labelChange.labelIds?.includes("UNREAD")) {
-                readMessageIds.push(labelChange.message.id);
-              }
-            }
-          }
-
-          if (item.labelsAdded) {
-            for (const labelChange of item.labelsAdded) {
-              if (!labelChange.message?.id) continue;
-              if (labelChange.labelIds?.includes("UNREAD")) {
-                unreadMessageIds.push(labelChange.message.id);
-              }
-              // Detect draft-to-sent conversions: when a user sends our synced
-              // Gmail draft, the History API reports it as labelsAdded (SENT)
-              // rather than messagesAdded. Treat it as a new message so
-              // incrementalSync can run draft cleanup on the thread.
-              if (labelChange.labelIds?.includes("SENT")) {
-                newMessageIds.push(labelChange.message.id);
-              }
-            }
-          }
-        }
+        collectHistoryChanges(response.data.history || [], labelId, changes);
 
         // Use the highest historyId across both calls
         const responseHistoryId = response.data.historyId || startHistoryId;
@@ -1801,15 +1756,15 @@ export class GmailClient {
       this.lastHistoryId = latestHistoryId;
 
       // Dedupe; exclude messages already handled as new/deleted
-      const newSet = new Set(newMessageIds);
-      const deletedSet = new Set(deletedMessageIds);
+      const newSet = new Set(changes.newMessageIds);
+      const deletedSet = new Set(changes.deletedMessageIds);
       const filterHandled = (id: string) => !newSet.has(id) && !deletedSet.has(id);
 
       return {
         newMessageIds: [...newSet],
         deletedMessageIds: [...deletedSet],
-        readMessageIds: [...new Set(readMessageIds)].filter(filterHandled),
-        unreadMessageIds: [...new Set(unreadMessageIds)].filter(filterHandled),
+        readMessageIds: [...new Set(changes.readMessageIds)].filter(filterHandled),
+        unreadMessageIds: [...new Set(changes.unreadMessageIds)].filter(filterHandled),
         historyId: latestHistoryId,
       };
     } catch (error: unknown) {

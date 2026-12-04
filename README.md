@@ -60,6 +60,9 @@ toolbar's image button to put one in the body. A dropped folder is skipped.
   put the real sender in `Reply-To`; replies used to go to the list and bounce. Now the reply
   target — in the compose pane, AI drafts, and Gmail draft sync alike — is `Reply-To` when the
   sender set one.
+- **Mail moved into the inbox syncs.** "Not spam", restoring from Trash, or un-archiving in
+  another client is a label change to Gmail, not a new message, and sync used to ignore it. It
+  now fetches those, and Refresh also re-checks the newest 500 inbox messages for anything missed.
 - **Recipient chips show the address.** `Name <email>` everywhere, so a wrong send target can't
   hide behind a familiar name.
 - **Links always open in your browser.** A sender's `target="_top"` could navigate the app window

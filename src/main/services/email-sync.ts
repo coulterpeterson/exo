@@ -17,10 +17,16 @@ import { cleanupStaleDraftsForThread, deleteGmailDraftById } from "./gmail-draft
 import { prefetchService } from "./prefetch-service";
 import { snoozeService } from "./snooze-service";
 import { networkMonitor } from "./network-monitor";
+import { pendingActionsQueue } from "./pending-actions";
 // Background sync disabled - was causing memory issues
 // import { backgroundSyncService } from "./background-sync";
 import type { Email, DashboardEmail } from "../../shared/types";
 import { createLogger } from "./logger";
+
+/** The local mailbox holds inbox mail plus the user's sent replies. */
+function belongsInMailbox(email: Email): boolean {
+  return Boolean(email.labelIds?.includes("INBOX") || email.labelIds?.includes("SENT"));
+}
 
 const log = createLogger("sync");
 
@@ -519,6 +525,7 @@ class EmailSyncService {
         // Incremental sync using History API
         log.info(`[Sync] INCREMENTAL sync for ${account.email} from history ${historyId}`);
         await this.incrementalSync(accountId, historyId);
+        if (manual) await this.recoverMissedInboxEmails(accountId);
       }
 
       account.status = "idle";
@@ -577,6 +584,9 @@ class EmailSyncService {
    * Full sync - fetch all inbox emails
    */
   static readonly MAX_SYNC_EMAILS = 2500;
+  /** How many of the newest inbox messages a manual refresh re-checks. One
+   *  messages.list page, IDs only. */
+  static readonly REFRESH_RECHECK_COUNT = 500;
 
   private async fullSync(
     accountId: string,
@@ -919,11 +929,28 @@ class EmailSyncService {
     // otherwise the later cleanup pass can't detect that a draft existed.
     const threadsWithDeletedDrafts = new Set<string>();
 
+    // Fetch reported-new messages before anything is deleted, so each is
+    // judged by the labels it has now rather than by the order of events.
+    if (changes.newMessageIds.length > 0) {
+      log.info(`[Sync] ${changes.newMessageIds.length} new emails for ${account.email}`);
+    }
+    const fetched = await this.fetchMessages(client, changes.newMessageIds);
+    const stillHere = fetched.filter(belongsInMailbox);
+    // Moved into the inbox and back out again since the last sync.
+    const leftAgain = fetched
+      .filter((e) => !belongsInMailbox(e) && getEmail(e.id))
+      .map((e) => e.id);
+
     // CRITICAL: Remove message IDs that appear in BOTH deleted AND new lists.
     // This happens when a draft is sent: INBOX label removed (→ deleted) + SENT label added (→ new).
     // Processing both would delete the email then immediately re-add it, causing data loss.
+    // Filtered against every reported-new ID, fetched or not: a fetch that
+    // failed must not turn a sent draft into a deletion.
     const newSet = new Set(changes.newMessageIds);
-    const filteredDeleted = changes.deletedMessageIds.filter((id) => !newSet.has(id));
+    const filteredDeleted = [
+      ...changes.deletedMessageIds.filter((id) => !newSet.has(id)),
+      ...leftAgain,
+    ];
 
     // Handle deleted/archived emails
     if (filteredDeleted.length > 0) {
@@ -948,131 +975,7 @@ class EmailSyncService {
       this.onEmailsRemoved?.(accountId, filteredDeleted);
     }
 
-    // Fetch new emails
-    if (changes.newMessageIds.length > 0) {
-      log.info(`[Sync] ${changes.newMessageIds.length} new emails for ${account.email}`);
-
-      const newEmails: DashboardEmail[] = [];
-
-      for (const id of changes.newMessageIds) {
-        try {
-          const email = await client.readEmail(id);
-          if (email) {
-            saveEmail(email, accountId);
-            newEmails.push({
-              ...email,
-              accountId,
-              labelIds: email.labelIds,
-              analysis: undefined,
-              draft: undefined,
-            });
-          }
-        } catch (err) {
-          log.error({ err: err }, `[Sync] Failed to fetch email ${id}`);
-        }
-      }
-
-      if (newEmails.length > 0) {
-        this.onNewEmails?.(accountId, newEmails);
-
-        // Unsnooze any threads that received replies
-        const threadIds = [...new Set(newEmails.map((e) => e.threadId))];
-        snoozeService.unsnoozeForReplies(threadIds, accountId);
-
-        // Queue new emails for prefetching (analysis, sender profiles, drafts)
-        prefetchService
-          .queueEmails(newEmails.map((e) => e.id))
-          .catch((err) => log.error({ err }, "Unhandled error"));
-
-        // New received emails invalidate archive-ready status for their threads —
-        // remove immediately so the thread goes back to the prioritized inbox.
-        const receivedEmails = newEmails.filter((e) => !e.labelIds?.includes("SENT"));
-        if (receivedEmails.length > 0) {
-          const receivedThreadIds = [...new Set(receivedEmails.map((e) => e.threadId))];
-          this.clearArchiveReadyForThreads(receivedThreadIds, accountId);
-          // Re-queue archive-ready analysis with the new email context
-          prefetchService.requeueArchiveReadyForThreads(receivedThreadIds, accountId);
-        }
-
-        // Sent emails change thread completeness — re-evaluate archive-readiness.
-        // Skip threads with a pending delayed reanalysis from compose (the user
-        // just replied through the app and the grace-period timer handles it).
-        // Lazy import to avoid circular dependency (compose.ipc → sync.ipc → email-sync → compose.ipc).
-        const sentEmails = newEmails.filter((e) => e.labelIds?.includes("SENT"));
-        if (sentEmails.length > 0) {
-          const sentThreadIds = [...new Set(sentEmails.map((e) => e.threadId))];
-          this.clearArchiveReadyForThreads(sentThreadIds, accountId);
-          const { hasPendingReanalysis } = await import("../ipc/compose.ipc");
-          const threadIdsToRequeue = sentThreadIds.filter((tid) => !hasPendingReanalysis(tid));
-          if (threadIdsToRequeue.length > 0) {
-            prefetchService.requeueArchiveReadyForThreads(threadIdsToRequeue, accountId);
-          }
-        }
-
-        // --- Draft cleanup: remove stale drafts when new activity supersedes them ---
-        // Any new email in a thread with existing drafts invalidates those drafts:
-        //   - User replied from another client (SENT) → draft is superseded
-        //   - Someone else replied (received) → context changed, draft is stale
-        //
-        // Two-pass approach decouples cleanup from force-queueing to avoid a bug
-        // where a SENT email processed first would prevent force-queueing for a
-        // received email in the same thread (processedThreads dedup).
-        const removedDraftEmailIds: string[] = [];
-        const threadsWithRemovedDrafts = new Set<string>();
-        const processedThreads = new Set<string>();
-        const newEmailIds = new Set(newEmails.map((e) => e.id));
-
-        // Pass 1: clean up stale drafts (one pass per thread, order doesn't matter)
-        for (const email of newEmails) {
-          if (processedThreads.has(email.threadId)) continue;
-          processedThreads.add(email.threadId);
-
-          const hasSent = newEmails.some(
-            (e) => e.threadId === email.threadId && e.labelIds?.includes("SENT"),
-          );
-          const reason = hasSent ? "user replied from another client" : "new reply in thread";
-          const removed = cleanupStaleDraftsForThread(
-            email.threadId,
-            accountId,
-            newEmailIds,
-            reason,
-            hasSent,
-          );
-
-          if (removed.length > 0) {
-            removedDraftEmailIds.push(...removed);
-            threadsWithRemovedDrafts.add(email.threadId);
-          }
-        }
-
-        // Pass 2: force-queue agent drafts for received (non-SENT) emails in
-        // threads that lost drafts — either via cleanup above or via the deletion
-        // handler (which removes email rows before cleanup can find them).
-        // Skip threads where the user themselves sent a reply (draft was superseded).
-        const forceQueuedThreads = new Set<string>();
-        for (const email of newEmails) {
-          if (email.labelIds?.includes("SENT")) continue;
-          const tid = email.threadId;
-          if (forceQueuedThreads.has(tid)) continue;
-          if (!threadsWithRemovedDrafts.has(tid) && !threadsWithDeletedDrafts.has(tid)) continue;
-          // Don't re-draft if the user also replied in this thread
-          const userAlsoReplied = newEmails.some(
-            (e) => e.threadId === tid && e.labelIds?.includes("SENT"),
-          );
-          if (userAlsoReplied) continue;
-
-          log.info(
-            `[Sync] Force-queueing agent draft for ${email.id} — thread ${tid} had a draft removed by new activity`,
-          );
-          prefetchService.forceQueueAgentDraft(email.id);
-          forceQueuedThreads.add(tid);
-        }
-
-        if (removedDraftEmailIds.length > 0) {
-          this.onDraftsRemoved?.(accountId, removedDraftEmailIds);
-        }
-      }
-    }
+    await this.ingestNewEmails(accountId, stillHere, threadsWithDeletedDrafts);
 
     // Handle read/unread label changes from external clients (Gmail web, mobile, etc.)
     const labelUpdates: { emailId: string; labelIds: string[] }[] = [];
@@ -1119,6 +1022,175 @@ class EmailSyncService {
       this.sentBackfillDone.add(accountId);
       await this.syncSentForInboxThreads(accountId);
     }
+  }
+
+  /**
+   * Fetch messages by ID, skipping (and logging) any that fail. Nothing is
+   * saved: callers decide what to keep from the labels each message has now.
+   */
+  private async fetchMessages(client: GmailClient, ids: string[]): Promise<Email[]> {
+    const emails: Email[] = [];
+    for (const id of ids) {
+      try {
+        const email = await client.readEmail(id);
+        if (email) emails.push(email);
+      } catch (err) {
+        log.error({ err: err }, `[Sync] Failed to fetch email ${id}`);
+      }
+    }
+    return emails;
+  }
+
+  /**
+   * Save messages that belong in the local mailbox and run everything a newly
+   * arrived email triggers: renderer push, unsnooze, triage and drafting,
+   * archive-ready invalidation and stale-draft cleanup.
+   */
+  private async ingestNewEmails(
+    accountId: string,
+    emails: Email[],
+    threadsWithDeletedDrafts: Set<string>,
+  ): Promise<void> {
+    const newEmails: DashboardEmail[] = emails.map((email) => {
+      saveEmail(email, accountId);
+      return {
+        ...email,
+        accountId,
+        labelIds: email.labelIds,
+        analysis: undefined,
+        draft: undefined,
+      };
+    });
+
+    if (newEmails.length > 0) {
+      this.onNewEmails?.(accountId, newEmails);
+
+      // Unsnooze any threads that received replies
+      const threadIds = [...new Set(newEmails.map((e) => e.threadId))];
+      snoozeService.unsnoozeForReplies(threadIds, accountId);
+
+      // Queue new emails for prefetching (analysis, sender profiles, drafts)
+      prefetchService
+        .queueEmails(newEmails.map((e) => e.id))
+        .catch((err) => log.error({ err }, "Unhandled error"));
+
+      // New received emails invalidate archive-ready status for their threads —
+      // remove immediately so the thread goes back to the prioritized inbox.
+      const receivedEmails = newEmails.filter((e) => !e.labelIds?.includes("SENT"));
+      if (receivedEmails.length > 0) {
+        const receivedThreadIds = [...new Set(receivedEmails.map((e) => e.threadId))];
+        this.clearArchiveReadyForThreads(receivedThreadIds, accountId);
+        // Re-queue archive-ready analysis with the new email context
+        prefetchService.requeueArchiveReadyForThreads(receivedThreadIds, accountId);
+      }
+
+      // Sent emails change thread completeness — re-evaluate archive-readiness.
+      // Skip threads with a pending delayed reanalysis from compose (the user
+      // just replied through the app and the grace-period timer handles it).
+      // Lazy import to avoid circular dependency (compose.ipc → sync.ipc → email-sync → compose.ipc).
+      const sentEmails = newEmails.filter((e) => e.labelIds?.includes("SENT"));
+      if (sentEmails.length > 0) {
+        const sentThreadIds = [...new Set(sentEmails.map((e) => e.threadId))];
+        this.clearArchiveReadyForThreads(sentThreadIds, accountId);
+        const { hasPendingReanalysis } = await import("../ipc/compose.ipc");
+        const threadIdsToRequeue = sentThreadIds.filter((tid) => !hasPendingReanalysis(tid));
+        if (threadIdsToRequeue.length > 0) {
+          prefetchService.requeueArchiveReadyForThreads(threadIdsToRequeue, accountId);
+        }
+      }
+
+      // --- Draft cleanup: remove stale drafts when new activity supersedes them ---
+      // Any new email in a thread with existing drafts invalidates those drafts:
+      //   - User replied from another client (SENT) → draft is superseded
+      //   - Someone else replied (received) → context changed, draft is stale
+      //
+      // Two-pass approach decouples cleanup from force-queueing to avoid a bug
+      // where a SENT email processed first would prevent force-queueing for a
+      // received email in the same thread (processedThreads dedup).
+      const removedDraftEmailIds: string[] = [];
+      const threadsWithRemovedDrafts = new Set<string>();
+      const processedThreads = new Set<string>();
+      const newEmailIds = new Set(newEmails.map((e) => e.id));
+
+      // Pass 1: clean up stale drafts (one pass per thread, order doesn't matter)
+      for (const email of newEmails) {
+        if (processedThreads.has(email.threadId)) continue;
+        processedThreads.add(email.threadId);
+
+        const hasSent = newEmails.some(
+          (e) => e.threadId === email.threadId && e.labelIds?.includes("SENT"),
+        );
+        const reason = hasSent ? "user replied from another client" : "new reply in thread";
+        const removed = cleanupStaleDraftsForThread(
+          email.threadId,
+          accountId,
+          newEmailIds,
+          reason,
+          hasSent,
+        );
+
+        if (removed.length > 0) {
+          removedDraftEmailIds.push(...removed);
+          threadsWithRemovedDrafts.add(email.threadId);
+        }
+      }
+
+      // Pass 2: force-queue agent drafts for received (non-SENT) emails in
+      // threads that lost drafts — either via cleanup above or via the deletion
+      // handler (which removes email rows before cleanup can find them).
+      // Skip threads where the user themselves sent a reply (draft was superseded).
+      const forceQueuedThreads = new Set<string>();
+      for (const email of newEmails) {
+        if (email.labelIds?.includes("SENT")) continue;
+        const tid = email.threadId;
+        if (forceQueuedThreads.has(tid)) continue;
+        if (!threadsWithRemovedDrafts.has(tid) && !threadsWithDeletedDrafts.has(tid)) continue;
+        // Don't re-draft if the user also replied in this thread
+        const userAlsoReplied = newEmails.some(
+          (e) => e.threadId === tid && e.labelIds?.includes("SENT"),
+        );
+        if (userAlsoReplied) continue;
+
+        log.info(
+          `[Sync] Force-queueing agent draft for ${email.id} — thread ${tid} had a draft removed by new activity`,
+        );
+        prefetchService.forceQueueAgentDraft(email.id);
+        forceQueuedThreads.add(tid);
+      }
+
+      if (removedDraftEmailIds.length > 0) {
+        this.onDraftsRemoved?.(accountId, removedDraftEmailIds);
+      }
+    }
+  }
+
+  /**
+   * Bring in recent inbox messages that history sync never reported.
+   *
+   * Incremental sync only sees the changes Gmail reports, so a message that
+   * reached the inbox by a change it doesn't report as new — or one reported
+   * before that was handled — stays missing however often it runs. A manual
+   * refresh compares the newest inbox messages with what's stored instead.
+   * Messages with a queued archive/trash are left out: they're gone locally
+   * and only waiting for Gmail to catch up.
+   */
+  private async recoverMissedInboxEmails(accountId: string): Promise<void> {
+    const account = this.accounts.get(accountId);
+    if (!account) return;
+
+    const recent = await account.client.getEmailsByLabel(
+      "INBOX",
+      EmailSyncService.REFRESH_RECHECK_COUNT,
+    );
+    const stored = getEmailIds(accountId);
+    const missing = recent
+      .map((m) => m.id)
+      .filter((id) => !stored.has(id) && !pendingActionsQueue.hasPendingAction(id));
+    if (missing.length === 0) return;
+
+    log.info(`[Sync] Refresh found ${missing.length} inbox emails missing for ${account.email}`);
+    const fetched = await this.fetchMessages(account.client, missing);
+    await this.ingestNewEmails(accountId, fetched.filter(belongsInMailbox), new Set());
   }
 
   /**

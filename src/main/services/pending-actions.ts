@@ -21,6 +21,8 @@ const MAX_RETRIES = 3;
 
 class PendingActionsQueue extends EventEmitter {
   private queue: PendingAction[] = [];
+  /** Actions taken off the queue by processQueue and not yet resolved. */
+  private inFlight: PendingAction[] = [];
   private processing = false;
   private clientResolver?: (accountId: string) => GmailClient | null;
   private nextId = 0;
@@ -52,6 +54,7 @@ class PendingActionsQueue extends EventEmitter {
     // Take a snapshot of the queue and clear it; failed items get re-queued
     const items = [...this.queue];
     this.queue = [];
+    this.inFlight = items;
 
     for (const item of items) {
       if (!networkMonitor.isOnline) {
@@ -122,7 +125,13 @@ class PendingActionsQueue extends EventEmitter {
       }
     }
 
+    this.inFlight = [];
     this.processing = false;
+  }
+
+  /** Whether an archive or trash for this email is still waiting to reach Gmail. */
+  hasPendingAction(emailId: string): boolean {
+    return [...this.queue, ...this.inFlight].some((a) => a.emailId === emailId);
   }
 
   get pendingCount(): number {
