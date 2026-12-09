@@ -170,21 +170,25 @@ function EmailBodyRenderer({
   }, [iframeSrcDoc]);
 
   useEffect(() => {
-    if (!iframeRef.current || !shouldRenderIframe || !iframeSrcDoc) return;
-
     const iframe = iframeRef.current;
-    let attachedDoc: Document | null = null;
+    if (!iframe || !shouldRenderIframe || !iframeSrcDoc) return;
 
+    let doc: Document | null = null;
+    let observer: ResizeObserver | null = null;
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
+
+    // Measured with the frame collapsed. In a frame taller than its content,
+    // a template styled `html, body { height: 100% }` reports the frame's own
+    // height, so the frame could never shrink, and body margins on top would
+    // grow it again on every resize. Collapsed and restored within one task,
+    // so nothing is painted at zero height.
     const adjustHeight = () => {
-      try {
-        const doc = iframe.contentDocument || iframe.contentWindow?.document;
-        if (doc && doc.body) {
-          const height = doc.body.scrollHeight;
-          setIframeHeight(height + 20);
-        }
-      } catch {
-        // Cross-origin issues - use default height
-      }
+      if (!doc) return;
+      const previous = iframe.style.height;
+      iframe.style.height = "0px";
+      const height = doc.documentElement.scrollHeight;
+      iframe.style.height = previous;
+      setIframeHeight(height);
     };
 
     // Forward keyboard events from the iframe to the parent window.
@@ -228,48 +232,42 @@ function EmailBodyRenderer({
       window.open(anchor.href, "_blank");
     };
 
-    const attachIframeListeners = () => {
-      try {
-        const doc = iframe.contentDocument || iframe.contentWindow?.document;
-        if (!doc) return;
-        // Remove previous listeners if re-attaching (e.g. iframe reload)
-        if (attachedDoc) {
-          attachedDoc.removeEventListener("keydown", iframeKeydownHandler);
-          attachedDoc.removeEventListener("click", iframeClickHandler);
-        }
-        attachedDoc = doc;
-        doc.addEventListener("keydown", iframeKeydownHandler);
-        doc.addEventListener("click", iframeClickHandler);
-      } catch {
-        // Cross-origin iframe — can't attach listeners
+    // Size the frame as soon as its document is parsed, not on `load`: that
+    // waits for every remote image, and one slow image or tracking pixel left
+    // the message in a 200px box. A ResizeObserver then follows whatever
+    // loads later. Nothing in the parent is told when a srcdoc document is
+    // parsed (the page's CSP rules out a script inside it), so check for it
+    // on a short timer, which unlike requestAnimationFrame also runs while
+    // the window is hidden. The iframe is keyed on its content, so any parsed
+    // about:srcdoc document in it is this one.
+    const attach = () => {
+      const current = iframe.contentDocument;
+      if (!current || current.URL !== "about:srcdoc" || current.readyState === "loading") {
+        pollTimer = setTimeout(attach, 10);
+        return;
       }
-    };
-
-    // srcDoc iframes can load synchronously before this effect runs,
-    // so attach immediately if the iframe is already loaded.
-    if (iframe.contentDocument?.readyState === "complete") {
+      doc = current;
+      doc.addEventListener("keydown", iframeKeydownHandler);
+      doc.addEventListener("click", iframeClickHandler);
+      observer = new ResizeObserver(adjustHeight);
+      observer.observe(doc.documentElement);
+      if (doc.body) observer.observe(doc.body);
       adjustHeight();
-      attachIframeListeners();
-    }
-
-    iframe.onload = () => {
-      adjustHeight();
-      attachIframeListeners();
-      setTimeout(adjustHeight, 300);
-      setTimeout(adjustHeight, 1000);
     };
+    attach();
 
     return () => {
-      if (attachedDoc) {
-        attachedDoc.removeEventListener("keydown", iframeKeydownHandler);
-        attachedDoc.removeEventListener("click", iframeClickHandler);
-      }
+      clearTimeout(pollTimer);
+      observer?.disconnect();
+      doc?.removeEventListener("keydown", iframeKeydownHandler);
+      doc?.removeEventListener("click", iframeClickHandler);
     };
   }, [iframeSrcDoc, shouldRenderIframe]);
 
   if (shouldRenderIframe && iframeSrcDoc) {
     return (
       <iframe
+        key={iframeSrcDoc}
         ref={iframeRef}
         srcDoc={iframeSrcDoc}
         referrerPolicy="no-referrer"
