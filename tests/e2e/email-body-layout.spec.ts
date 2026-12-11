@@ -4,12 +4,17 @@ import type { AddressInfo } from "net";
 import { launchElectronApp, closeApp } from "./launch-helpers";
 
 /**
- * An HTML message is shown at its full height as soon as its text is laid
- * out, not once every remote image has finished loading.
+ * How an HTML message is laid out in its frame.
  *
- * Motivating incident: messages opened as a short box with a scrollbar and
- * only grew later, because the frame was measured on its `load` event, which
- * waits for every image (a slow tracking pixel or CDN is enough).
+ * Height: shown at full height as soon as its text is laid out. Messages used
+ * to open as a short box with a scrollbar and only grow later, because the
+ * frame was measured on its `load` event, which waits for every image (a slow
+ * tracking pixel or CDN is enough).
+ *
+ * Width: table-built templates keep their structure. The sanitizer used to
+ * strip every layout attribute (width, colspan, align, ...), so a shipping
+ * notice's full-width rows stopped spanning both columns and squeezed its
+ * "PACKAGE CONTENTS" column to one letter wide, the text stacked vertically.
  */
 
 let electronApp: ElectronApplication;
@@ -33,7 +38,7 @@ const PARAGRAPHS = Array.from(
   (_, i) => `<p>Paragraph ${i + 1} of a message long enough to need far more than 200px.</p>`,
 ).join("");
 
-test.describe("Email body height", () => {
+test.describe("Email body layout", () => {
   test.describe.configure({ mode: "serial" });
 
   test.beforeAll(async ({}, testInfo) => {
@@ -134,5 +139,45 @@ test.describe("Email body height", () => {
     const settled = await frameHeight();
     await page.waitForTimeout(500);
     expect(await frameHeight()).toBe(settled);
+  });
+
+  test("a table keeps its column spans and sizes", async () => {
+    // The shipping notice's structure: full-width rows span both columns,
+    // over an icon column sized by its image and a label column.
+    await openWithBody(
+      "Column spans",
+      `<table style="width:100%">
+        <tr><td colspan="2" style="width:100%">Your package will arrive Saturday</td></tr>
+        <tr>
+          <td style="width:27px"><img width="27" height="20" src="data:image/gif;base64,${GIF.toString("base64")}"></td>
+          <td style="width:100%">PACKAGE CONTENTS</td>
+        </tr>
+      </table>`,
+    );
+    const body = frame().contentFrame();
+    await expect(body.locator("td", { hasText: "PACKAGE CONTENTS" })).toBeVisible();
+    const layout = await body.locator("table").evaluate((table) => {
+      const label = [...table.querySelectorAll("td")].find(
+        (td) => td.textContent === "PACKAGE CONTENTS",
+      )!;
+      return {
+        spannedWidth: table.querySelector("td[colspan]")?.getBoundingClientRect().width ?? 0,
+        tableWidth: table.getBoundingClientRect().width,
+        imageWidth: table.querySelector("img")!.getBoundingClientRect().width,
+        labelHeight: label.getBoundingClientRect().height,
+        lineHeight: parseFloat(getComputedStyle(label).lineHeight),
+      };
+    });
+    expect(layout.spannedWidth).toBeGreaterThan(layout.tableWidth - 10);
+    expect(layout.imageWidth).toBe(27);
+    // On one line, not one letter per line.
+    expect(layout.labelHeight).toBeLessThan(layout.lineHeight * 1.5);
+  });
+
+  test("a long unbroken link still wraps instead of widening the message", async () => {
+    await openWithBody("Long link", `<p>https://example.com/${"a".repeat(400)}</p>`);
+    const html = frame().contentFrame().locator("html");
+    await expect(html).toBeVisible();
+    expect(await html.evaluate((h) => h.scrollWidth <= h.clientWidth)).toBe(true);
   });
 });

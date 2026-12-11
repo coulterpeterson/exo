@@ -99,6 +99,32 @@ export function stripLargeDataUris(body: string, useLightMode = true): string {
   );
 }
 
+/**
+ * Layout attributes that templated emails depend on. None of them holds a URL,
+ * so they're exempt from ALLOWED_URI_REGEXP below: DOMPurify checks every
+ * attribute value against it unless the attribute is listed as URI-safe, and a
+ * value like "27" or "center" has no scheme, so all of these used to be
+ * stripped. Without colspan, a full-width row squeezed its neighbouring
+ * column to one letter wide.
+ */
+const LAYOUT_ATTRS = [
+  "width",
+  "height",
+  "border",
+  "cellpadding",
+  "cellspacing",
+  "colspan",
+  "rowspan",
+  "span",
+  "align",
+  "valign",
+  "bgcolor",
+  "color",
+  "face",
+  "size",
+  "type",
+];
+
 const SANITIZE_CONFIG = {
   WHOLE_DOCUMENT: false,
   ALLOWED_TAGS: [
@@ -128,6 +154,8 @@ const SANITIZE_CONFIG = {
     "thead",
     "tbody",
     "tfoot",
+    "colgroup",
+    "col",
     "img",
     "blockquote",
     "pre",
@@ -143,27 +171,8 @@ const SANITIZE_CONFIG = {
     "aside",
     "style",
   ],
-  ALLOWED_ATTR: [
-    "href",
-    "src",
-    "alt",
-    "title",
-    "style",
-    "class",
-    "id",
-    "width",
-    "height",
-    "border",
-    "cellpadding",
-    "cellspacing",
-    "align",
-    "valign",
-    "bgcolor",
-    "color",
-    "face",
-    "size",
-    "type",
-  ],
+  ALLOWED_ATTR: ["href", "src", "alt", "title", "style", "class", "id", ...LAYOUT_ATTRS],
+  ADD_URI_SAFE_ATTR: LAYOUT_ATTRS,
   ALLOW_DATA_ATTR: false,
   // `target` is deliberately not allowed: every link must inherit the
   // iframe's <base target="_blank"> so it reaches the main process's
@@ -195,6 +204,10 @@ function buildIframeHtml(
       word-break: break-word;${needsPreLine ? "\n      white-space: pre-line;" : ""}
     }
     img { max-width: 100%; height: auto; display: block; }
+    /* A percentage max-width lets table layout shrink an image to nothing,
+       so a 27px icon cell beside a width:100% cell collapsed. Templates size
+       their own table images. */
+    td img, th img { max-width: none; }
     a { color: ${useLightMode ? "#3b82f6" : "#60a5fa"}; }
     table { max-width: 100%; border-collapse: collapse; }
     td, th { vertical-align: top; }
