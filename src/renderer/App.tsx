@@ -1897,14 +1897,6 @@ export default function App() {
 
   return (
     <div className="h-screen flex flex-col bg-gray-100 dark:bg-gray-900 relative">
-      {/* Settings panel — rendered on top of inbox instead of replacing it,
-          so the inbox stays mounted and avoids an IPC refetch on close. */}
-      {showSettings && (
-        <div className="absolute inset-0 z-50">
-          <SettingsPanel onClose={() => setShowSettings(false)} initialTab={settingsInitialTab} />
-        </div>
-      )}
-
       {/* Offline Banner */}
       <OfflineBanner />
 
@@ -2287,6 +2279,19 @@ export default function App() {
           </div>
         </div>
       </div>
+
+      {/* Settings panel — rendered on top of inbox instead of replacing it,
+          so the inbox stays mounted and avoids an IPC refetch on close.
+          The window works out its drag areas in document order, ignoring
+          z-index, so this has to come after the banners and titlebar it
+          covers, and clear their drag areas (no-drag) before adding its own.
+          Otherwise a banner pushes the titlebar's drag area down over the
+          settings tabs and swallows clicks on them. */}
+      {showSettings && (
+        <div className="titlebar-no-drag absolute inset-0 z-50">
+          <SettingsPanel onClose={() => setShowSettings(false)} initialTab={settingsInitialTab} />
+        </div>
+      )}
 
       {/* Auth banners */}
       {expiredAccounts.map((account) => (
